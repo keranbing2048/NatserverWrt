@@ -1,0 +1,213 @@
+name: Build NatserverWrt RE-SS-01 NSS (kernel 6.18)
+
+on:
+  # 手动触发 (测试/紧急出片)
+  workflow_dispatch:
+  # 每天检查上游是否有新提交 (UTC 00:40 = 北京 08:40), 与 honk 线错开 20 分钟
+  schedule:
+    - cron: '40 0 * * *'
+
+env:
+  # NSS 数据面依赖 VIKINGYFY 的 6.18 树: NSS 固件 + nss-wifi-drv + PPE/EDMA
+  REPO_URL: https://github.com/VIKINGYFY/immortalwrt.git
+  REPO_BRANCH: owrt
+  CONFIG_FILE: config/re-ss-01-nss.config
+  DIY_P1_SH: scripts/nss-diy-part1.sh
+  DIY_P2_SH: scripts/nss-diy-part2.sh
+  TZ: Asia/Shanghai
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      upstream: ${{ steps.check.outputs.upstream }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+    - name: 检查上游更新
+      id: check
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -eu
+        UP=$(git ls-remote "$REPO_URL" "refs/heads/$REPO_BRANCH" | head -1 | cut -f1)
+        SHORT="${UP:0:7}"
+        TAG="nss-v$(date -u +%Y%m%d)-${SHORT}"
+        BUILD=true
+        if [ "${{ github.event_name }}" = "schedule" ]; then
+          if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | (.tag_name, .name, .body)' | grep -q "$SHORT"; then
+            BUILD=false
+            echo "上游 $SHORT 已有对应 NSS 发行版, 跳过本次构建"
+          else
+            echo "检测到上游更新: $UP"
+          fi
+        fi
+        echo "upstream=$UP" >> "$GITHUB_OUTPUT"
+        echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+        echo "build=$BUILD tag=$TAG upstream=$UP"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+    - name: Checkout 本仓库(工作流+配置)
+      uses: actions/checkout@v4
+
+    - name: 初始化编译环境
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/powershell \
+          /usr/local/share/swift /usr/local/share/edge_driver /opt/hostedtoolcache \
+          /usr/local/lib/node_modules /usr/local/typescript /usr/local/go /home/linuxbrew \
+          /usr/local/.cache
+        sudo find /etc/apt/sources.list.d -maxdepth 1 -name "*.list" -delete
+        sudo docker image prune --all --force 2>/dev/null || true
+        sudo -E apt-get -qq update
+        PKGS="ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+          bzip2 ccache cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext git gperf haveged \
+          help2man intltool libacl1-dev libattr1-dev libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+          libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev \
+          libtool libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf \
+          python3 python3-pip python3-ply python3-docutils qemu-utils rsync squashfs-tools subversion \
+          swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd yasm zlib1g-dev zstd"
+        sudo -E apt-get -qq install -y $PKGS || {
+          echo "::warning::批量安装失败, 改为逐个安装并跳过缺失包"
+          for p in $PKGS; do sudo -E apt-get -qq install -y "$p" || echo "跳过缺失包: $p"; done
+        }
+        sudo -E apt-get -qq autoremove --purge
+        sudo -E apt-get -qq clean
+        sudo timedatectl set-timezone "$TZ"
+        df -h
+
+    - name: 克隆 VIKINGYFY 源码 (带 NSS)
+      run: |
+        git clone --depth 1 --branch $REPO_BRANCH $REPO_URL openwrt
+        echo "===== 上游分支 / 提交 ====="
+        git -C openwrt rev-parse --abbrev-ref HEAD
+        git -C openwrt log -1 --format='%h %ad %s' --date=iso
+        grep -E '^KERNEL_PATCHVER' openwrt/target/linux/qualcommax/Makefile
+
+    - name: 自定义 (diy-part1)
+      run: |
+        chmod +x $DIY_P1_SH
+        cd openwrt
+        ../$DIY_P1_SH
+
+    - name: 更新并安装 feeds
+      run: |
+        cd openwrt
+        ./scripts/feeds update -a
+        ./scripts/feeds install -a
+
+    - name: 自定义 (diy-part2) 并生成 .config
+      run: |
+        chmod +x $DIY_P2_SH
+        cd openwrt
+        ../$DIY_P2_SH
+        rm -f .config
+        cp ../$CONFIG_FILE .config
+        make defconfig
+        echo "===== 生效的关键配置 ====="
+        grep -E "jdcloud_re-ss-01|TARGET_qualcommax|ATH11K_NSS_WIFI|NSS_FIRMWARE|kmod-nss-wifi-drv|nss-firmware|QCOM_80211AX_PPE|QCOM_EDMA|firewall4|kmod-nft-offload|qca-ppe-qos" .config || true
+        echo "===== defconfig 后硬检查 (任一失败立即退出) ====="
+        fail=0
+        check() { if grep -q "$1" .config; then echo "OK: $1"; else echo "FAIL: $1"; fail=1; fi; }
+        check "^CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y"
+        check "^CONFIG_ATH11K_NSS_WIFI=y"
+        check "^CONFIG_PACKAGE_kmod-nss-wifi-drv=y"
+        check "^CONFIG_PACKAGE_nss-firmware=y"
+        check "^CONFIG_NSS_FIRMWARE_VERSION_12_5=y"
+        check "^CONFIG_PACKAGE_firewall4=y"
+        check "^CONFIG_PACKAGE_kmod-nft-offload=y"
+        check "^CONFIG_PACKAGE_qca-ppe-qos=y"
+        check "^CONFIG_PACKAGE_odhcpd-ipv6only=y"
+        check "^CONFIG_PACKAGE_dnsmasq-full=y"
+        if grep -qE "^CONFIG_PACKAGE_(dae|daed|honk|luci-app-daede)=y" .config; then
+          echo "FAIL: NSS 镜像不应混入 eBPF 代理引擎"; fail=1
+        else
+          echo "OK: 未混入 dae/daed/honk"
+        fi
+        if sed -n '/^define Device\/jdcloud_re-ss-01$/,/^endef$/p' target/linux/qualcommax/image/ipq60xx.mk | grep -q 'KERNEL_SIZE := 12288k'; then
+          echo "OK: RE-SS-01 KERNEL_SIZE := 12288k"
+        else
+          echo "FAIL: RE-SS-01 KERNEL_SIZE != 12288k"; fail=1
+        fi
+        grep -q 'ipq6018-nss.dtsi' target/linux/qualcommax/dts/ipq6000-re-ss-01.dts \
+          && echo "OK: DTS 含 NSS 节点" || { echo "FAIL: DTS 无 NSS 节点"; fail=1; }
+        sh -n files/etc/uci-defaults/60-natserverwrt-network \
+          && echo "OK: 首启网络脚本语法通过" || { echo "FAIL: 首启网络脚本语法错误"; fail=1; }
+        if [ "$fail" -ne 0 ]; then echo "ERROR: NSS 关键配置校验失败"; exit 1; fi
+        echo "所有关键配置校验通过"
+
+    - name: 下载源码包 (make download)
+      run: |
+        cd openwrt
+        make download -j$(nproc)
+        find dl -size -1024c -exec ls -l {} \;
+        find dl -size -1024c -exec rm -f {} \;
+
+    - name: 编译固件
+      run: |
+        cd openwrt
+        echo -e "$(nproc) thread compile"
+        make -j$(($(nproc)+1)) || make -j1 V=s
+        echo "BUILD_STATUS=success" >> $GITHUB_ENV
+
+    - name: 整理固件
+      if: env.BUILD_STATUS == 'success'
+      run: |
+        cd openwrt
+        mkdir -p ../firmware
+        find bin/targets/qualcommax/ipq60xx/ -type f \( -name "*re-ss-01*" -o -name "*.manifest" -o -name "config.buildinfo" \) -exec cp -v {} ../firmware/ \;
+        ls -lh ../firmware/
+
+    - name: 上传固件到 Artifact
+      uses: actions/upload-artifact@v4
+      if: env.BUILD_STATUS == 'success'
+      with:
+        name: natserverwrt-re-ss-01-nss
+        path: firmware/*
+
+    - name: 发布到 Release
+      if: env.BUILD_STATUS == 'success'
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ needs.check.outputs.tag }}
+        name: RE-SS-01 + Qualcomm NSS ${{ needs.check.outputs.tag }} (kernel 6.18)
+        target_commitish: ${{ github.sha }}
+        files: firmware/*
+        body: |
+          JDCloud RE-SS-01 (AX1800 Pro, IPQ6000) NSS 固件, 基于 VIKINGYFY/immortalwrt owrt (kernel 6.18)。
+
+          上游同步: VIKINGYFY/immortalwrt@${{ needs.check.outputs.upstream }} (owrt)
+
+          ## NSS 数据面
+          - 内置 NSS firmware 12.5 (同时打包 11.4 供 802.11s mesh 切换)
+          - nss-wifi-drv 启动 NSS 核心并接管 ath11k 数据面 ring, Wi-Fi 走 NSS 硬件路径
+          - qca_edma + qca_ppe 负责有线口与 IPv4/IPv6/PPPoE 硬件流卸载, fw4 flowtable 默认开 `flow_offloading_hw`
+          - LuCI 自带 PPE QoS 页面; `uci set nss-wifi.general.offload=0 && uci commit nss-wifi && reboot` 可退回纯软件路径
+
+          ## IPv6 / PPPoE 修复
+          - WAN 关掉自带 IPv6 (`ipv6=0`), 只保留一个显式 `wan6` 走 DHCPv6-PD
+          - `reqaddress=none` + `reqprefix=auto` + `norelease=1`: 只请求前缀, 减少 ISP 侧异常拆 PPPoE 会话与等待
+          - LAN 侧 RA/DHCPv6 服务器模式, `ip6assign` 由 PD 自动切 /64 下发
+          - 防火墙放行 UDP 546 与关键 ICMPv6; PPPoE MTU 固定 1492, DNS 默认 223.5.5.5 / 119.29.29.29
+
+          ## 刷机与验证
+          - 仍需先刷 12M 大分区 U-Boot + 本仓库 `files/gpt/` 的 2048M GPT 模板, 再刷 factory.bin
+          - 本镜像内核分区 12 MiB (KERNEL_SIZE 12288k), rootfs 360 MiB
+          - 验证: `lsmod | grep nss_wifi_drv`; `ls -l /lib/firmware/qca-nss0-retail.bin`; `ifstatus wan6`; `nft list flowtable inet fw4`
+          - 注意: 硬件卸载会绕过 eBPF 透明代理, 因此**本镜像不含 honk/dae**; 需要代理请用原 honk 镜像
+
+          ## 已知事项
+          - 上游标注 IPQ60xx 的 NSS 路径未像 IPQ807x 那样充分实测, 建议先作备用机/短时验证再日用
+          - 若运营商只给 /64 且不给 PD, 下挂设备无法再分子网, 需改桥接或联系运营商开通 PD

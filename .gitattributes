@@ -1,0 +1,5 @@
+# 保证 Linux 构建机上 shell / 配置脚本是 LF, 避免 CRLF 导致 shebang 失效
+.github/workflows/*.yml text eol=lf
+scripts/*.sh text eol=lf
+config/*.config text eol=lf
+overlay-nss/** text eol=lf

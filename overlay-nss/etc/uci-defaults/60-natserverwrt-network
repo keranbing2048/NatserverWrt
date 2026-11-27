@@ -1,0 +1,107 @@
+#!/bin/sh
+# NatserverWrt NSS 首启网络默认值
+# 目标: PPPoE 上网不再因为 DHCPv6 反复协商而久等; WAN 拿 PD, LAN 正常下发 IPv6
+# 只在首次启动 / 恢复默认配置时执行, 之后用户可在 LuCI 自行改
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+[ -e /proc/sys/net/ipv6 ] || exit 0
+
+# ---------- 1. LAN 侧 IPv6: 服务器模式下发 RA + DHCPv6 ----------
+uci -q batch <<'EOF'
+set dhcp.lan=dhcp
+set dhcp.lan.interface='lan'
+set dhcp.lan.ra='server'
+set dhcp.lan.dhcpv6='server'
+set dhcp.lan.ndp='disabled'
+set dhcp.lan.master='1'
+set dhcp.lan.ra_slaac='1'
+set dhcp.lan.leasetime='12h'
+delete dhcp.lan.ra_flags
+add_list dhcp.lan.ra_flags='managed-config'
+add_list dhcp.lan.ra_flags='other-config'
+set dhcp.wan=dhcp
+set dhcp.wan.interface='wan'
+set dhcp.wan.ra='disabled'
+set dhcp.wan.dhcpv6='disabled'
+set dhcp.wan.ndp='disabled'
+commit dhcp
+EOF
+
+# ---------- 2. fw4 软件 + PPE 硬件流卸载 ----------
+uci -q batch <<'EOF'
+set firewall.@defaults[0].flow_offloading='1'
+set firewall.@defaults[0].flow_offloading_hw='1'
+commit firewall
+EOF
+
+# ---------- 3. 放行 DHCPv6-PD 与必要的 ICMPv6 ----------
+# 先删旧的同名规则, 保证重复执行不会叠加
+uci -q delete firewall.nss_allow_dhcpv6_wan
+uci -q delete firewall.nss_allow_icmp6_wan
+uci -q batch <<'EOF'
+set firewall.nss_allow_dhcpv6_wan=rule
+set firewall.nss_allow_dhcpv6_wan.name='Allow-DHCPv6-PD'
+set firewall.nss_allow_dhcpv6_wan.src='wan'
+set firewall.nss_allow_dhcpv6_wan.family='ipv6'
+set firewall.nss_allow_dhcpv6_wan.proto='udp'
+set firewall.nss_allow_dhcpv6_wan.dest_port='546'
+set firewall.nss_allow_dhcpv6_wan.target='ACCEPT'
+
+set firewall.nss_allow_icmp6_wan=rule
+set firewall.nss_allow_icmp6_wan.name='Allow-ICMPv6-Essential'
+set firewall.nss_allow_icmp6_wan.src='wan'
+set firewall.nss_allow_icmp6_wan.family='ipv6'
+set firewall.nss_allow_icmp6_wan.proto='icmpv6'
+add_list firewall.nss_allow_icmp6_wan.icmp_type='destination-unreachable'
+add_list firewall.nss_allow_icmp6_wan.icmp_type='packet-too-big'
+add_list firewall.nss_allow_icmp6_wan.icmp_type='time-exceeded'
+add_list firewall.nss_allow_icmp6_wan.icmp_type='parameter-problem'
+add_list firewall.nss_allow_icmp6_wan.icmp_type='echo-request'
+add_list firewall.nss_allow_icmp6_wan.icmp_type='neighbour-solicitation'
+add_list firewall.nss_allow_icmp6_wan.icmp_type='neighbour-advertisement'
+add_list firewall.nss_allow_icmp6_wan.icmp_type='router-advertisement'
+set firewall.nss_allow_icmp6_wan.target='ACCEPT'
+commit firewall
+EOF
+
+# ---------- 4. PPPoE 专用: 关掉 wan 自带 IPv6, 只用一个 wan6 走 DHCPv6-PD ----------
+# 默认 config_generate 会给 pppoe 写 ipv6='1' 并派生 wan_6;
+# odhcp6c 在新内核上用 try 会反复请求地址, 部分 ISP 会据此拆 PPPoE 会话,
+# 表现为"填完账号密码要等很久才通"。这里改成显式 wan6 + reqaddress=none:
+#   - 不请求 WAN 的 GUA, 只请求前缀 (PD), LAN 下发不受影响
+#   - norelease=1 避免重拨时等待 DHCPv6 Release
+if [ "$(uci -q get network.wan.proto)" = "pppoe" ]; then
+  uci -q batch <<'EOF'
+set network.wan.ipv6='0'
+delete network.wan_6
+set network.wan6=interface
+set network.wan6.device='@wan'
+set network.wan6.proto='dhcpv6'
+set network.wan6.reqaddress='none'
+set network.wan6.reqprefix='auto'
+set network.wan6.delegate='1'
+set network.wan6.norelease='1'
+set network.wan6.defaultroute='1'
+set network.wan6.peerdns='0'
+commit network
+EOF
+
+  # 若用户没填 DNS, 用国内公共 DNS, 避免等运营商 IPv6 DNS 超时拖慢首次上网
+  if [ -z "$(uci -q get network.wan.dns)" ]; then
+    uci -q batch <<'EOF'
+set network.wan.peerdns='0'
+add_list network.wan.dns='223.5.5.5'
+add_list network.wan.dns='119.29.29.29'
+commit network
+EOF
+  fi
+
+  # PPPoE MTU 显式写死, IPv6 大包不再因 MSS/MTU 探测卡住
+  if [ -z "$(uci -q get network.wan.mtu)" ]; then
+    uci -q set network.wan.mtu='1492'
+    uci -q commit network
+  fi
+fi
+
+logger -t natserverwrt "NSS network defaults applied (pppoe ipv6=0, dhcpv6-pd, fw4 hw offload)"
+exit 0
