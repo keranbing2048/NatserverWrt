@@ -83,6 +83,25 @@ for f in 60-natserverwrt-network zz-natserverwrt-luci; do
     && ok "首启脚本 $f 已落盘" || err "首启脚本 $f 拷贝失败"
 done
 
+# ---------- 6. 原仓库同款 FanchmWrt 主题 ----------
+# 从本仓库 overlay 复制, 不依赖 fanchmwrt feed; 品牌字符串与原 honk 构建保持一致
+THEME_SRC="../overlay-nss/fcm-theme/luci-theme-fanchmwrt"
+THEME_DST="package/fcm/luci-theme-fanchmwrt"
+if [ -d "$THEME_SRC" ]; then
+  mkdir -p package/fcm
+  rm -rf "$THEME_DST"
+  cp -a "$THEME_SRC" "$THEME_DST"
+  sed -i 's|<title>FanchmWrt</title>|<title>NatserverWrt</title>|' "$THEME_DST/ucode/template/themes/fanchmwrt/header.ut"
+  sed -i "s/'FanchmWrt'/'NatserverWrt'/" "$THEME_DST/htdocs/luci-static/resources/view/fanchmwrt/sysauth.js"
+  grep -q '<title>NatserverWrt</title>' "$THEME_DST/ucode/template/themes/fanchmwrt/header.ut" \
+    && ok "主题浏览器标题 NatserverWrt" || err "主题浏览器标题未生效"
+  grep -q "'NatserverWrt'" "$THEME_DST/htdocs/luci-static/resources/view/fanchmwrt/sysauth.js" \
+    && ok "主题登录框标题 NatserverWrt" || err "主题登录框标题未生效"
+  [ -f "$THEME_DST/Makefile" ] && ok "FanchmWrt 主题已放入 package/fcm" || err "主题复制失败"
+else
+  err "找不到 $THEME_SRC"
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "ERROR: nss-diy-part2 校验未通过, 已停止构建" >&2
   exit 1

@@ -17,7 +17,7 @@
   - LAN 侧 RA / DHCPv6 服务器模式，按 PD 自动切 /64 下发；
   - 防火墙放行 UDP 546 与关键 ICMPv6，PPPoE MTU 固定 1492，DNS 默认 223.5.5.5 / 119.29.29.29；
   - fw4 默认开启 `flow_offloading` + `flow_offloading_hw`（PPE 硬件卸载）；
-  - LuCI 默认简体中文 + **Argon 主题**，已装 base / firewall / PPE QoS / Argon 设置页的 zh-cn 翻译包（Lua 版 LuCI 的翻译是分模块的，只装 base 会残留英文）。
+  - LuCI 默认简体中文 + **原仓库同款 FanchmWrt 主题**，浏览器标题和登录框显示 NatserverWrt；主题源码放在 `overlay-nss/fcm-theme/`，构建时复制进 `package/fcm/`，已装 base / firewall / PPE QoS 的 zh-cn 翻译包（LuCI 翻译按模块分包，只装 base 会残留英文）。
 - **刷机后验证**：`lsmod | grep nss_wifi_drv`、`ls -l /lib/firmware/qca-nss0-retail.bin`、`ifstatus wan6`、`nft list flowtable inet fw4`；
 - **回退软件路径**：`uci set nss-wifi.general.offload=0 && uci commit nss-wifi && reboot`；
 - **取舍**：硬件卸载会绕过 eBPF 透明代理，因此 NSS 镜像不含 honk/dae，需要代理请使用原 honk 镜像。若要用 802.11s mesh，需切 `uci set nss-wifi.general.firmware=11.4` 后重启。
