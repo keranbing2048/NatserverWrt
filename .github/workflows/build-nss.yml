@@ -3,9 +3,10 @@ name: Build NatserverWrt RE-SS-01 NSS (kernel 6.18)
 on:
   # 手动触发 (测试/紧急出片)
   workflow_dispatch:
-  # 每天检查上游是否有新提交 (UTC 00:40 = 北京 08:40), 与 honk 线错开 20 分钟
+  # 每天检查上游是否有新提交 (UTC 01:00 = 北京 09:00)
+  # 避开 honk 线 (00:20 UTC) 和 RAX3000M 线 (00:40 UTC), 三条构建不撞车
   schedule:
-    - cron: '40 0 * * *'
+    - cron: '0 1 * * *'
 
 env:
   # NSS 数据面依赖 VIKINGYFY 的 6.18 树: NSS 固件 + nss-wifi-drv + PPE/EDMA
