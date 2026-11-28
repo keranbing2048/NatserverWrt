@@ -131,6 +131,11 @@ jobs:
         check "^CONFIG_PACKAGE_qca-ppe-qos=y"
         check "^CONFIG_PACKAGE_odhcpd-ipv6only=y"
         check "^CONFIG_PACKAGE_dnsmasq-full=y"
+        check "^CONFIG_PACKAGE_luci-theme-argon=y"
+        check "^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y"
+        check "^CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y"
+        check "^CONFIG_PACKAGE_luci-i18n-qca-ppe-qos-zh-cn=y"
+        check "^CONFIG_PACKAGE_luci-i18n-argon-config-zh-cn=y"
         if grep -qE "^CONFIG_PACKAGE_(dae|daed|honk|luci-app-daede)=y" .config; then
           echo "FAIL: NSS 镜像不应混入 eBPF 代理引擎"; fail=1
         else
@@ -145,6 +150,8 @@ jobs:
           && echo "OK: DTS 含 NSS 节点" || { echo "FAIL: DTS 无 NSS 节点"; fail=1; }
         sh -n files/etc/uci-defaults/60-natserverwrt-network \
           && echo "OK: 首启网络脚本语法通过" || { echo "FAIL: 首启网络脚本语法错误"; fail=1; }
+        sh -n files/etc/uci-defaults/zz-natserverwrt-luci \
+          && echo "OK: 首启 LuCI 脚本语法通过" || { echo "FAIL: 首启 LuCI 脚本语法错误"; fail=1; }
         if [ "$fail" -ne 0 ]; then echo "ERROR: NSS 关键配置校验失败"; exit 1; fi
         echo "所有关键配置校验通过"
 
@@ -201,6 +208,7 @@ jobs:
           - `reqaddress=none` + `reqprefix=auto` + `norelease=1`: 只请求前缀, 减少 ISP 侧异常拆 PPPoE 会话与等待
           - LAN 侧 RA/DHCPv6 服务器模式, `ip6assign` 由 PD 自动切 /64 下发
           - 防火墙放行 UDP 546 与关键 ICMPv6; PPPoE MTU 固定 1492, DNS 默认 223.5.5.5 / 119.29.29.29
+          - LuCI 默认简体中文 + Argon 主题 (已装 base/firewall/PPE QoS/Argon 的 zh-cn 翻译包)
 
           ## 刷机与验证
           - 仍需先刷 12M 大分区 U-Boot + 本仓库 `files/gpt/` 的 2048M GPT 模板, 再刷 factory.bin

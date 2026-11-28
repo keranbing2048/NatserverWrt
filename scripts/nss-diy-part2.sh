@@ -76,10 +76,12 @@ fi
 
 # ---------- 5. 首启网络配置 (PPPoE + IPv6 PD + fw4 硬件卸载) ----------
 mkdir -p files/etc/uci-defaults
-cp ../overlay-nss/etc/uci-defaults/60-natserverwrt-network files/etc/uci-defaults/60-natserverwrt-network
-chmod +x files/etc/uci-defaults/60-natserverwrt-network
-[ -x files/etc/uci-defaults/60-natserverwrt-network ] \
-  && ok "首启脚本 60-natserverwrt-network 已落盘" || err "首启脚本拷贝失败"
+for f in 60-natserverwrt-network zz-natserverwrt-luci; do
+  cp "../overlay-nss/etc/uci-defaults/$f" "files/etc/uci-defaults/$f"
+  chmod +x "files/etc/uci-defaults/$f"
+  [ -x "files/etc/uci-defaults/$f" ] \
+    && ok "首启脚本 $f 已落盘" || err "首启脚本 $f 拷贝失败"
+done
 
 if [ "$fail" -ne 0 ]; then
   echo "ERROR: nss-diy-part2 校验未通过, 已停止构建" >&2

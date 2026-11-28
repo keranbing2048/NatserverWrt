@@ -1,0 +1,15 @@
+#!/bin/sh
+# NatserverWrt NSS: 默认简体中文 + Argon 主题
+# 文件名以 zz- 开头, 保证在 luci-i18n-* 自己的 uci-defaults 之后执行
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+uci -q batch <<'EOF'
+set luci.main=core
+set luci.main.lang='zh_cn'
+set luci.main.mediaurlbase='/luci-static/argon'
+set luci.languages.zh_cn='简体中文 (Chinese Simplified)'
+commit luci
+EOF
+
+logger -t natserverwrt "LuCI default: zh_cn + argon"
+exit 0
